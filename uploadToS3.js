@@ -9,18 +9,27 @@ const Bucket = "s3-deleteobject"
 const uploadToS3 = async (req, res) => {
 
     const s3 = getS3Client();
+    const toUpload = req.body;
 
 
     try {
-        const toUpload = req.body;
-        if (!toUpload) {
-            res.status(400).json("Provide the filename");
+
+         if (!toUpload || !toUpload.filename) {
+            return res.status(400).json({
+                success: false,
+                message: "filename is required in the request body."
+            });
         }
 
-        
+         if (typeof toUpload.filename !== "string") {
+            return res.status(400).json({
+                success: false,
+                message: "filename must be a string."
+            });
+        }
 
         const uniqueId = uuidv4();
-        console.log("UUID: ", uniqueId);
+        // console.log("UUID: ", uniqueId);
         const filename = `${uniqueId}-${toUpload.filename}`
 
         const command = new PutObjectCommand({
@@ -28,27 +37,25 @@ const uploadToS3 = async (req, res) => {
             Key: filename
         });
 
-        const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 900 });
+        const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 300 });
         console.log("Upload URL: ", uploadUrl)
 
+         return res.status(200).json({
+            success: true,
+            uploadUrl,
+            key: filename,
+            expiresIn: 900
+        });
 
-        
-
-        // const params = {
-        //     TableName: TableName,
-        //     Item: {
-        //         userId: filename,
-        //         objectKey: filename,
-
-        //     }
-        // };
-
-        // const objectDataSaved = await docClient.send((new PutCommand(params)));
-        // console.log("Object Data saved: ", params);
 
     } catch (error) {
 
         console.log("Error: ", error.message);
+         return res.status(500).json({
+            success: false,
+            message:"Failed to generate signed URL",
+            error: error.message
+        });
 
     }
 

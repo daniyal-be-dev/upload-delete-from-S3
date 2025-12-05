@@ -5,155 +5,124 @@ import {getDocClient} from './aws-client.js';
 
 const Bucket = "s3-deleteobject";
 const TableName = "S3-Objects-Data"
+
 const deleteS3Object = async (req, res) => {
     try {
-        const docClient = getDocClient();
         const s3 = getS3Client();
-        console.log("deleting object");
-        const keys = req.body;
+        const docClient = getDocClient();
 
-
-        let notExists = [];
-        const existingFiles = [];
-        if (Array.isArray(keys)) {
-
-            for (let key of keys) {
-                let filename = key.filename;
-                // console.log("key:", filename);
-
-                const params = {
-                    Bucket,
-                    Key: filename
-                }
-
-                try {
-
-                    const fileExists = await s3.send(new HeadObjectCommand(params));
-                   
-                    existingFiles.push(filename);
-                    // console.log("File exsists:", filename);
-                    
-
-
-                } catch (error) {
-
-                    if(error.name == "NotFound"){
-                    // console.log("not existed files:", filename);
-                    notExists.push(filename);
-                    }
-                    else{
-                        console.log("server error", error);
-                    }
-
-                }
-            }
-            // if any of the filename provided does not exists then throwing error 
-            if(notExists.length >=1){
-
-            console.log("Not Existing files: ", notExists);
-            
-            console.log("Existing files: ", existingFiles);
-            res.status(400).json({message:"Some file does not exists: ",notExists, existingFiles})
-            }
-           
-            // if all the files exists-delete all files  
-
-            else{
-
-                for (let toDel of existingFiles) {
-
-                console.log("To delete:", toDel);
-
-                const params = {
-                    Bucket,
-                    Key: toDel
-                }
-                    try {
-                        
-                        await s3.send(new DeleteObjectCommand(params));
-
-    
-                    } catch (error) {
-                        console.log("Error Deleting Files: ", error.message);
-                    }
-
-
-            }
-            
-
+        const input = req.body;
+        if (!input) {
+            return res.status(400).json({ error: "No data provided in request body" });
         }
-    }
-    //if there is single file to delete
-        else {
-            console.log("filename: ", keys.filename)
 
-            const s3params = {
-                Bucket,
-                Key: keys.filename
-            }
+        let filesToDelete = [];
+        let invalidFiles = [];
+        if (Array.isArray(input)) {
+            input.forEach(file => {
+                if (!file.filename || typeof file.filename !== 'string') {
+                    console.log("filename:",file.filename);
+                    invalidFiles.push(file.filename);
+                }
+                else{
+                    filesToDelete.push(file.filename);
+                }
+            });  
+        }
+        if(invalidFiles.length >0){
+            return res.status(500).json({
+                message:"Some filenames are either null or invalid"
+            })
+        }
+        
+        if (filesToDelete.length === 0) {
+            return res.status(400).json({ error: "No valid filenames provided" });
+        }
 
-            const DBParams = {
-            TableName,
-            Key: {
-                userId: keys.filename
-
-            }
-        };
-
-
+        if (!Array.isArray(input) && input.filename && typeof input.filename === 'string') {
+            // filesToDelete.push(input.filename);
+            
+            let filename = input.filename;
             try {
-                // const objectFound = await s3.send(new HeadObjectCommand(s3params));
-                // console.log("Object Found:");
-                
-                // const deleteObject = await s3.send(new DeleteObjectCommand(s3params));
-                // console.log("Object deleted:");
+                    await s3.send(new HeadObjectCommand({ Bucket, Key: filename }));
+                    await s3.send(new DeleteObjectCommand({ Bucket, Key: filename }));
+    
+                    await docClient.send(new DeleteCommand({
+                        TableName,
+                        Key: { userId: filename }
+                    }));
+                    return res.status(200).json({
+                        message:`Object with key ${filename} is deleted from S3 an DynamoDb`,
+                        filename
 
-                const deleteFromDynamo = await  docClient.send(new DeleteCommand(DBParams));
-
-                console.log("Deleted from DB");
-                
-                console.log(s3params, DBParams)
-
-                res.status(200).json("Deleted successfully from S3 and DynamoDB")
+                    })
             } catch (error) {
-                if (error.name == "NotFound") {
-                    console.log(`${keys.filename} does not exists`);
+
+                if(error.name == "NotFound"){
+                    return res.status(500).json({
+                    message:"File doesn't exists",
+                    error: error.message,  
+                })
                 }
-                else {
-                    console.log("Server Error", error.message);
-                }
-
-
-            }
-
-
+                return res.status(500).json({
+                    message:"Error deleting file",
+                    error: err.message,
+                    
+                })   
+            } 
         }
 
-        // const params = {
-        //     Bucket: Bucket,
-        //     Key: key
-        // }
-        // const findCommand = new HeadObjectCommand(params);
-        // const objectFound = await s3.send(findCommand);
+        const existenceResults = await Promise.all(filesToDelete.map(async (filename) => {
+            try {
+                await s3.send(new HeadObjectCommand({ Bucket, Key: filename }));
+                return { filename, exists: true };
+            } catch (err) {
+                if (err.name === "NotFound") {
+                    return { filename, exists: false };
+                }
+                return { filename, exists: false, error: err.message };
+            }
+        }));
 
-        // if (objectFound) {
-        //     const deleteCommand = new DeleteObjectCommand(params);
-        //     const deletedObject = await s3.send(deleteCommand);
+        const existingFiles = existenceResults.filter(f => f.exists).map(f => f.filename);
+        const notExists = existenceResults.filter(f => !f.exists).map(f => f.filename);
 
-        //     console.log("object deleted:", deletedObject);
-        // }
+        if (notExists.length > 0) {
+            return res.status(400).json({
+                message: "Some files do not exist",
+                notExists,
+                existingFiles
+            });
+        }
 
+        const deletedFiles = [];
+        const failedFiles = [];
 
+        await Promise.all(existingFiles.map(async (filename) => {
+            try {
+                await s3.send(new DeleteObjectCommand({ Bucket, Key: filename }));
 
-    
+                await docClient.send(new DeleteCommand({
+                    TableName,
+                    Key: { userId: filename }
+                }));
+
+                deletedFiles.push(filename);
+            } catch (error) {
+                failedFiles.push({ filename, reason: error.message });
+            }
+        }));
+
+        return res.status(200).json({
+            message: "Deletion process completed",
+            deletedFiles,
+            failedFiles
+        });
+
+    } catch (error) {
+        console.error("Server Error:", error);
+        return res.status(500).json({ error: "Internal Server Error", details: error.message });
     }
+};
 
-     catch (error) {
-
-        console.log("Error: ",error.message);
-
-    }
-
-}
-
-export {deleteS3Object}
+export { deleteS3Object };
