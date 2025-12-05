@@ -3,66 +3,104 @@ import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getS3Client } from './aws-client.js';
 
-const Bucket = "s3-deleteobject"
 
 
 const uploadToS3 = async (req, res) => {
-
+    const Bucket = "s3-deleteobject";
     const s3 = getS3Client();
-    const toUpload = req.body;
-
+    const input = req.body;
+    const allowedExtensions = ["jpg", "jpeg", "png", "pdf", "txt", "mp4", "docx"];
 
     try {
-
-         if (!toUpload || !toUpload.filename) {
+        if (!input) {
             return res.status(400).json({
                 success: false,
-                message: "filename is required in the request body."
+                message: "Request body is required."
             });
         }
 
-         if (typeof toUpload.filename !== "string") {
+        let files = [];
+
+        if (Array.isArray(input)) {
+            files = input;
+        } else {
+            files = [input]; 
+        }
+
+        const errors = [];
+        const validatedFiles = [];
+
+        for (let file of files) {
+            let fileError = null;
+
+        if (!file.filename) {
+            fileError = "Filename is required.";
+        } 
+        else if (typeof file.filename !== "string") {
+            fileError = "Filename must be a string.";
+        } 
+        else {
+            const ext = file.filename.split(".").pop().toLowerCase();
+            if (!allowedExtensions.includes(ext)) {
+                fileError = "Invalid file extension or not provided.";
+            }
+        }
+
+        if (fileError) {
+            errors.push({
+                filename: file.filename ?? null,
+                issue: fileError
+            });
+        } else {
+            validatedFiles.push(file);
+        }
+
+        }
+
+        if (errors.length > 0) {
             return res.status(400).json({
                 success: false,
-                message: "filename must be a string."
+                message: "Validation failed for one or more files.",
+                errors,
+                validatedFiles
             });
         }
 
-        const uniqueId = uuidv4();
-        // console.log("UUID: ", uniqueId);
-        const filename = `${uniqueId}-${toUpload.filename}`
+        const uploadResults = [];
 
-        const command = new PutObjectCommand({
-            Bucket,
-            Key: filename
-        });
+        for (let file of validatedFiles) {
+            const uniqueId = uuidv4();
+            const uniqueFilename = `${uniqueId}-${file.filename}`;
 
-        const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 300 });
-        console.log("Upload URL: ", uploadUrl)
+            const command = new PutObjectCommand({
+                Bucket,
+                Key: uniqueFilename,
+                ContentType: file.contentType
+            });
 
-         return res.status(200).json({
+            const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 300 });
+
+            uploadResults.push({
+                filename: uniqueFilename,
+                uploadUrl,
+                expiresIn: 300
+            });
+        }
+        console.log(uploadResults);
+        return res.status(200).json({
             success: true,
-            uploadUrl,
-            key: filename,
-            expiresIn: 900
+            files: uploadResults
         });
-
 
     } catch (error) {
-
-        console.log("Error: ", error.message);
-         return res.status(500).json({
+        console.log("Error:", error.message);
+        return res.status(500).json({
             success: false,
-            message:"Failed to generate signed URL",
+            message: "Failed to generate signed URLs.",
             error: error.message
         });
-
     }
-
-
-
-
-}
+};
 
 export { uploadToS3 }
 

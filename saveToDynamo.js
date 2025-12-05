@@ -8,10 +8,10 @@ const dynamoDB = DynamoDBDocumentClient.from(client);
 
 const TableName = "S3-Objects-Data";
 
+
 const handler = async (event) => {
 try {
 
-    console.log("event occured:",JSON.stringify(event,null,2));
   
     const record = event.Records[0];
     const bucket = record.s3.bucket.name;
